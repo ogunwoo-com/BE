@@ -208,13 +208,21 @@ func (r *ImageRepository) ToggleLike(imageID, userID string) (bool, int, error) 
 	var liked bool
 	if exists > 0 {
 		// 좋아요 취소
-		tx.Exec("DELETE FROM image_likes WHERE image_id=? AND user_id=?", imageID, userID)
-		tx.Exec("UPDATE images SET like_count = GREATEST(like_count-1, 0) WHERE id=?", imageID)
+		if _, err := tx.Exec("DELETE FROM image_likes WHERE image_id=? AND user_id=?", imageID, userID); err != nil {
+			return false, 0, fmt.Errorf("like delete: %w", err)
+		}
+		if _, err := tx.Exec("UPDATE images SET like_count = GREATEST(like_count-1, 0) WHERE id=?", imageID); err != nil {
+			return false, 0, fmt.Errorf("like count decrement: %w", err)
+		}
 		liked = false
 	} else {
 		// 좋아요 추가
-		tx.Exec("INSERT INTO image_likes (image_id, user_id, created_at) VALUES (?,?,NOW())", imageID, userID)
-		tx.Exec("UPDATE images SET like_count = like_count+1 WHERE id=?", imageID)
+		if _, err := tx.Exec("INSERT INTO image_likes (image_id, user_id, created_at) VALUES (?,?,NOW())", imageID, userID); err != nil {
+			return false, 0, fmt.Errorf("like insert: %w", err)
+		}
+		if _, err := tx.Exec("UPDATE images SET like_count = like_count+1 WHERE id=?", imageID); err != nil {
+			return false, 0, fmt.Errorf("like count increment: %w", err)
+		}
 		liked = true
 	}
 

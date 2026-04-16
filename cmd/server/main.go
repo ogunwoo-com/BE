@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -14,7 +15,6 @@ import (
 	chimw "github.com/go-chi/chi/v5/middleware"
 
 	"github.com/ogunwoo/server/internal/config"
-	"github.com/ogunwoo/server/internal/domain"
 	"github.com/ogunwoo/server/internal/handler"
 	"github.com/ogunwoo/server/internal/middleware"
 	"github.com/ogunwoo/server/internal/repository"
@@ -149,14 +149,9 @@ func main() {
 
 // seedAdmin 초기 관리자 계정 생성 (없으면 생성, 있으면 패스)
 func seedAdmin(svc *service.AuthService, cfg *config.Config) {
-	_, err := svc.Register(&domain.RegisterRequest{
-		Email:    cfg.AdminEmail,
-		Password: cfg.AdminPassword,
-		Role:     domain.RoleAdmin,
-	})
+	err := svc.CreateAdmin(cfg.AdminEmail, cfg.AdminPassword)
 	if err != nil {
-		// 이미 존재하는 경우 무시
-		if err == service.ErrEmailDuplicate {
+		if errors.Is(err, service.ErrEmailDuplicate) {
 			log.Printf("[seed] 관리자 계정 이미 존재: %s", cfg.AdminEmail)
 			return
 		}

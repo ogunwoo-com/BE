@@ -71,10 +71,7 @@ func (s *AuthService) Register(req *domain.RegisterRequest) (*domain.LoginRespon
 		return nil, fmt.Errorf("hash: %w", err)
 	}
 
-	role := req.Role
-	if role == "" {
-		role = domain.RoleViewer
-	}
+	role := domain.RoleViewer // 회원가입 시 항상 viewer로 고정 (보안: 클라이언트 role 조작 방지)
 
 	user := &domain.User{
 		Email:        email,
@@ -100,6 +97,27 @@ func (s *AuthService) Register(req *domain.RegisterRequest) (*domain.LoginRespon
 		ExpiresIn:   s.jwtMgr.ExpireSeconds(),
 		User:        *user,
 	}, nil
+}
+
+// CreateAdmin 관리자 계정 내부 생성 (시드 전용, role 강제 지정)
+func (s *AuthService) CreateAdmin(email, password string) error {
+	email = strings.TrimSpace(strings.ToLower(email))
+	hash, err := auth.HashPassword(password)
+	if err != nil {
+		return fmt.Errorf("hash: %w", err)
+	}
+	user := &domain.User{
+		Email:        email,
+		PasswordHash: hash,
+		Role:         domain.RoleAdmin,
+	}
+	if err := s.userRepo.Create(user); err != nil {
+		if errors.Is(err, repository.ErrDuplicate) {
+			return ErrEmailDuplicate
+		}
+		return fmt.Errorf("user create: %w", err)
+	}
+	return nil
 }
 
 // GetMe 현재 유저 정보

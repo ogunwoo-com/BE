@@ -90,7 +90,11 @@ func (h *ImageHandler) Upload(w http.ResponseWriter, r *http.Request) {
 	}
 	defer file.Close()
 
-	tags := r.Form["tags"]
+	// Flutter (Dio) sends tags as "tags[]" keys; fall back to "tags" for other clients
+	tags := r.Form["tags[]"]
+	if len(tags) == 0 {
+		tags = r.Form["tags"]
+	}
 
 	req := &domain.CreateImageRequest{
 		Description: r.FormValue("description"),

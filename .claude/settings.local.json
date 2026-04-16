@@ -1,0 +1,10 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(find '/Users/gimsehwan/Desktop/ogunwoo - be' -type d ! -path */.*)",
+      "Bash(go build:*)",
+      "Bash(go vet:*)",
+      "Bash(go test:*)"
+    ]
+  }
+}
