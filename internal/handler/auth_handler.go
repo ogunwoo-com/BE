@@ -2,118 +2,70 @@ package handler
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
-	"strings"
 
-	"ogunwoo/domain"
-	"ogunwoo/internal/middleware"
-	"ogunwoo/pkg/auth"
-	"ogunwoo/pkg/storage"
+	"github.com/ogunwoo/server/internal/domain"
+	"github.com/ogunwoo/server/internal/middleware"
+	"github.com/ogunwoo/server/internal/service"
 )
 
 type AuthHandler struct {
-	store  *storage.Store
-	jwtMgr *auth.JWTManager
+	svc *service.AuthService
 }
 
-func NewAuthHandler(store *storage.Store, jwtMgr *auth.JWTManager) *AuthHandler {
-	return &AuthHandler{store: store, jwtMgr: jwtMgr}
+func NewAuthHandler(svc *service.AuthService) *AuthHandler {
+	return &AuthHandler{svc: svc}
 }
 
 // POST /api/v1/auth/login
 func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		middleware.BadRequest(w, "POST만 허용합니다")
-		return
-	}
-
 	var req domain.LoginRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		middleware.BadRequest(w, "요청 형식이 올바르지 않습니다")
 		return
 	}
-	req.Email = strings.TrimSpace(strings.ToLower(req.Email))
-	if req.Email == "" || req.Password == "" {
-		middleware.BadRequest(w, "이메일과 비밀번호를 입력하세요")
-		return
-	}
 
-	user, err := h.store.GetUserByEmail(req.Email)
+	resp, err := h.svc.Login(&req)
 	if err != nil {
-		middleware.JSON(w, http.StatusUnauthorized, domain.ErrorResponse{
-			Code:    "INVALID_CREDENTIALS",
-			Message: "이메일 또는 비밀번호가 올바르지 않습니다",
-		})
+		if errors.Is(err, service.ErrInvalidCredentials) {
+			middleware.Unauthorized(w, err.Error())
+			return
+		}
+		middleware.BadRequest(w, err.Error())
 		return
 	}
 
-	if !auth.CheckPassword(req.Password, user.PasswordHash) {
-		middleware.JSON(w, http.StatusUnauthorized, domain.ErrorResponse{
-			Code:    "INVALID_CREDENTIALS",
-			Message: "이메일 또는 비밀번호가 올바르지 않습니다",
-		})
-		return
-	}
-
-	token, err := h.jwtMgr.Generate(user)
-	if err != nil {
-		middleware.InternalError(w, "토큰 발급 실패")
-		return
-	}
-
-	middleware.OK(w, domain.LoginResponse{
-		AccessToken: token,
-		User:        *user,
-	})
+	middleware.OK(w, resp)
 }
 
-// POST /api/v1/auth/register  (관리자 계정 생성용)
+// POST /api/v1/auth/register
 func (h *AuthHandler) Register(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		middleware.BadRequest(w, "POST만 허용합니다")
-		return
-	}
-
-	var req domain.LoginRequest
+	var req domain.RegisterRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		middleware.BadRequest(w, "요청 형식이 올바르지 않습니다")
 		return
 	}
-	req.Email = strings.TrimSpace(strings.ToLower(req.Email))
-	if req.Email == "" || len(req.Password) < 6 {
-		middleware.BadRequest(w, "이메일과 6자 이상 비밀번호를 입력하세요")
-		return
-	}
 
-	hash, err := auth.HashPassword(req.Password)
+	resp, err := h.svc.Register(&req)
 	if err != nil {
-		middleware.InternalError(w, "비밀번호 처리 실패")
-		return
-	}
-	user := &domain.User{
-		Email:        req.Email,
-		PasswordHash: hash,
-		Role:         domain.RoleAdmin,
-	}
-
-	if err := h.store.CreateUser(user); err != nil {
-		middleware.BadRequest(w, "이미 사용 중인 이메일입니다")
+		if errors.Is(err, service.ErrEmailDuplicate) {
+			middleware.Conflict(w, err.Error())
+			return
+		}
+		middleware.BadRequest(w, err.Error())
 		return
 	}
 
-	token, _ := h.jwtMgr.Generate(user)
-	middleware.Created(w, domain.LoginResponse{
-		AccessToken: token,
-		User:        *user,
-	})
+	middleware.Created(w, resp)
 }
 
-// GET /api/v1/auth/me
+// GET /api/v1/auth/me  (JWT 필요)
 func (h *AuthHandler) Me(w http.ResponseWriter, r *http.Request) {
 	userID := middleware.GetUserID(r)
-	user, err := h.store.GetUserByID(userID)
+	user, err := h.svc.GetMe(userID)
 	if err != nil {
-		middleware.NotFound(w, "사용자를 찾을 수 없습니다")
+		middleware.NotFound(w, err.Error())
 		return
 	}
 	middleware.OK(w, user)

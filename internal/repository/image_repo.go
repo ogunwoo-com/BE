@@ -10,7 +10,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"ogunwoo/domain"
+	"github.com/ogunwoo/server/internal/domain"
 )
 
 type ImageRepository struct {

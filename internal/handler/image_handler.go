@@ -2,88 +2,84 @@ package handler
 
 import (
 	"encoding/json"
-	"fmt"
-	"io"
+	"errors"
 	"net/http"
-	"os"
-	"path/filepath"
 	"strconv"
-	"strings"
-	"time"
 
-	"ogunwoo/domain"
-	"ogunwoo/internal/middleware"
-	"ogunwoo/pkg/storage"
+	"github.com/go-chi/chi/v5"
+	"github.com/ogunwoo/server/internal/domain"
+	"github.com/ogunwoo/server/internal/middleware"
+	"github.com/ogunwoo/server/internal/service"
 )
 
 type ImageHandler struct {
-	store      *storage.Store
-	maxSizeMB  int64
-	uploadDir  string
+	svc *service.ImageService
 }
 
-func NewImageHandler(store *storage.Store, maxSizeMB int64) *ImageHandler {
-	dir := "./uploads"
-	_ = os.MkdirAll(dir, 0755)
-	return &ImageHandler{store: store, maxSizeMB: maxSizeMB, uploadDir: dir}
+func NewImageHandler(svc *service.ImageService) *ImageHandler {
+	return &ImageHandler{svc: svc}
 }
 
-// ─── GET /api/v1/images ──────────────────────────────────────
+// GET /api/v1/images
+// Query: page, limit, category, tag, sort
 func (h *ImageHandler) List(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
-
-	page, _ := strconv.Atoi(q.Get("page"))
-	if page < 1 {
-		page = 1
-	}
-	limit, _ := strconv.Atoi(q.Get("limit"))
-	if limit < 1 || limit > 50 {
-		limit = 20
-	}
-
 	params := domain.ImageListParams{
-		Page:     page,
-		Limit:    limit,
+		Page:     queryInt(q.Get("page"), 1),
+		Limit:    queryInt(q.Get("limit"), 20),
 		Category: q.Get("category"),
 		Tag:      q.Get("tag"),
+		Sort:     q.Get("sort"),
 	}
 
 	viewerID := middleware.GetUserID(r)
-	result := h.store.ListImages(params, viewerID)
+	result, err := h.svc.GetList(params, viewerID)
+	if err != nil {
+		middleware.InternalError(w, "목록 조회 실패")
+		return
+	}
 	middleware.OK(w, result)
 }
 
-// ─── GET /api/v1/images/latest ───────────────────────────────
+// GET /api/v1/images/latest?limit=20
 func (h *ImageHandler) Latest(w http.ResponseWriter, r *http.Request) {
-	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
-	if limit < 1 || limit > 50 {
-		limit = 20
-	}
-
-	params := domain.ImageListParams{Page: 1, Limit: limit}
+	limit := queryInt(r.URL.Query().Get("limit"), 20)
+	params := domain.ImageListParams{Page: 1, Limit: limit, Sort: "latest"}
 	viewerID := middleware.GetUserID(r)
-	result := h.store.ListImages(params, viewerID)
+
+	result, err := h.svc.GetList(params, viewerID)
+	if err != nil {
+		middleware.InternalError(w, "최신 이미지 조회 실패")
+		return
+	}
 	middleware.OK(w, result.Images)
 }
 
-// ─── GET /api/v1/images/{id} ─────────────────────────────────
-func (h *ImageHandler) GetOne(w http.ResponseWriter, r *http.Request, id string) {
+// GET /api/v1/images/{id}
+func (h *ImageHandler) GetOne(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
 	viewerID := middleware.GetUserID(r)
-	img, err := h.store.GetImage(id, viewerID)
+
+	img, err := h.svc.GetByID(id, viewerID)
 	if err != nil {
-		middleware.NotFound(w, "이미지를 찾을 수 없습니다")
+		if errors.Is(err, service.ErrNotFound) {
+			middleware.NotFound(w, err.Error())
+			return
+		}
+		middleware.InternalError(w, "이미지 조회 실패")
 		return
 	}
 	middleware.OK(w, img)
 }
 
-// ─── POST /api/v1/images  (multipart) ────────────────────────
+// POST /api/v1/images  (multipart/form-data)
+// Form: file, description, tags[], category
 func (h *ImageHandler) Upload(w http.ResponseWriter, r *http.Request) {
-	maxBytes := h.maxSizeMB * 1024 * 1024
+	maxBytes := int64(20) * 1024 * 1024
 	r.Body = http.MaxBytesReader(w, r.Body, maxBytes)
 
 	if err := r.ParseMultipartForm(maxBytes); err != nil {
-		middleware.BadRequest(w, fmt.Sprintf("파일 크기는 %dMB 이하여야 합니다", h.maxSizeMB))
+		middleware.BadRequest(w, "파일 크기 초과 또는 폼 파싱 실패")
 		return
 	}
 
@@ -94,94 +90,89 @@ func (h *ImageHandler) Upload(w http.ResponseWriter, r *http.Request) {
 	}
 	defer file.Close()
 
-	// 확장자 검증
-	ext := strings.ToLower(filepath.Ext(header.Filename))
-	allowed := map[string]bool{".jpg": true, ".jpeg": true, ".png": true, ".webp": true}
-	if !allowed[ext] {
-		middleware.BadRequest(w, "JPG, PNG, WEBP 파일만 업로드 가능합니다")
-		return
-	}
-
-	// 파일 저장
-	filename := fmt.Sprintf("%d%s", time.Now().UnixNano(), ext)
-	savePath := filepath.Join(h.uploadDir, filename)
-	out, err := os.Create(savePath)
-	if err != nil {
-		middleware.InternalError(w, "파일 저장 실패")
-		return
-	}
-	defer out.Close()
-	if _, err := io.Copy(out, file); err != nil {
-		middleware.InternalError(w, "파일 저장 실패")
-		return
-	}
-
-	// 실제 환경에서는 S3 URL, 여기서는 로컬 경로
-	imageURL := fmt.Sprintf("/uploads/%s", filename)
-
-	// 태그 파싱
 	tags := r.Form["tags"]
-	if len(tags) == 0 && r.FormValue("tags") != "" {
-		tags = strings.Split(r.FormValue("tags"), ",")
+
+	req := &domain.CreateImageRequest{
+		Description: r.FormValue("description"),
+		Tags:        tags,
+		Category:    r.FormValue("category"),
 	}
 
 	uploaderID := middleware.GetUserID(r)
-	img := &domain.Image{
-		ImageURL:     imageURL,
-		ThumbnailURL: imageURL,
-		Description:  r.FormValue("description"),
-		Tags:         tags,
-		Category:     r.FormValue("category"),
-		UploadedBy:   uploaderID,
-	}
-
-	if err := h.store.CreateImage(img); err != nil {
-		middleware.InternalError(w, "DB 저장 실패")
+	img, err := h.svc.Upload(file, header, req, uploaderID)
+	if err != nil {
+		switch {
+		case errors.Is(err, service.ErrFileTooLarge):
+			http.Error(w, err.Error(), http.StatusRequestEntityTooLarge)
+		case errors.Is(err, service.ErrInvalidType):
+			middleware.BadRequest(w, err.Error())
+		default:
+			middleware.InternalError(w, "업로드 실패")
+		}
 		return
 	}
 
 	middleware.Created(w, img)
 }
 
-// ─── PUT /api/v1/images/{id} ─────────────────────────────────
-func (h *ImageHandler) Update(w http.ResponseWriter, r *http.Request, id string) {
+// PUT /api/v1/images/{id}
+func (h *ImageHandler) Update(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+
 	var req domain.UpdateImageRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		middleware.BadRequest(w, "요청 형식이 올바르지 않습니다")
 		return
 	}
 
-	img, err := h.store.UpdateImage(id, &req)
+	img, err := h.svc.Update(id, &req)
 	if err != nil {
-		middleware.NotFound(w, "이미지를 찾을 수 없습니다")
+		if errors.Is(err, service.ErrNotFound) {
+			middleware.NotFound(w, err.Error())
+			return
+		}
+		middleware.InternalError(w, "수정 실패")
 		return
 	}
 	middleware.OK(w, img)
 }
 
-// ─── DELETE /api/v1/images/{id} ──────────────────────────────
-func (h *ImageHandler) Delete(w http.ResponseWriter, r *http.Request, id string) {
-	if err := h.store.DeleteImage(id); err != nil {
-		middleware.NotFound(w, "이미지를 찾을 수 없습니다")
+// DELETE /api/v1/images/{id}
+func (h *ImageHandler) Delete(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+
+	if err := h.svc.Delete(id); err != nil {
+		if errors.Is(err, service.ErrNotFound) {
+			middleware.NotFound(w, err.Error())
+			return
+		}
+		middleware.InternalError(w, "삭제 실패")
 		return
 	}
 	middleware.OK(w, map[string]bool{"deleted": true})
 }
 
-// ─── POST /api/v1/images/{id}/like ───────────────────────────
-func (h *ImageHandler) Like(w http.ResponseWriter, r *http.Request, id string) {
+// POST /api/v1/images/{id}/like
+func (h *ImageHandler) Like(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
 	userID := middleware.GetUserID(r)
-	if userID == "" {
-		middleware.JSON(w, http.StatusUnauthorized, domain.ErrorResponse{
-			Code: "UNAUTHORIZED", Message: "로그인이 필요합니다",
-		})
-		return
-	}
 
-	liked, count, err := h.store.ToggleLike(id, userID)
+	resp, err := h.svc.ToggleLike(id, userID)
 	if err != nil {
-		middleware.NotFound(w, "이미지를 찾을 수 없습니다")
+		if errors.Is(err, service.ErrNotFound) {
+			middleware.NotFound(w, err.Error())
+			return
+		}
+		middleware.InternalError(w, "좋아요 처리 실패")
 		return
 	}
-	middleware.OK(w, map[string]any{"liked": liked, "like_count": count})
+	middleware.OK(w, resp)
+}
+
+// ─── 헬퍼 ─────────────────────────────────────────────────────
+func queryInt(s string, fallback int) int {
+	if v, err := strconv.Atoi(s); err == nil && v > 0 {
+		return v
+	}
+	return fallback
 }

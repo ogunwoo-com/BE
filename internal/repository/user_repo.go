@@ -7,7 +7,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"ogunwoo/domain"
+	"github.com/ogunwoo/server/internal/domain"
 )
 
 var ErrNotFound = errors.New("레코드를 찾을 수 없습니다")

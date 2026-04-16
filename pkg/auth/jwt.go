@@ -9,7 +9,7 @@ import (
 	"time"
 
 	gojwt "github.com/golang-jwt/jwt/v5"
-	"ogunwoo/domain"
+	"github.com/ogunwoo/server/internal/domain"
 )
 
 var (
@@ -92,4 +92,9 @@ func CheckPassword(plain, stored string) bool {
 func sha256sum(s string) string {
 	h := sha256.Sum256([]byte(s))
 	return hex.EncodeToString(h[:])
+}
+
+// ExpireSeconds 토큰 만료 시간(초) 반환
+func (m *JWTManager) ExpireSeconds() int {
+	return m.expireHours * 3600
 }

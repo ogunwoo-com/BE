@@ -7,7 +7,7 @@ import (
 	"time"
 
 	_ "github.com/go-sql-driver/mysql"
-	"ogunwoo/internal/config"
+	"github.com/ogunwoo/server/internal/config"
 )
 
 // Connect MySQL 연결 후 *sql.DB 반환
